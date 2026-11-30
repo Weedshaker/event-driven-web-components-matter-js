@@ -12,6 +12,7 @@ import { bodySelectorNamespace } from '../atoms/Body.js'
     bid: string,
     isGround: boolean
   }[],
+  // ctrl can change by userControlled === false bodies by time or collision prioritization. If you need to know the origin uid, see WcBodies.js ctrl.uid
   ctrl: {
     uid: string | '',
     timestamp?: number, // timestamp is a value for userControlled === false, then after some delay the control can change to other client
@@ -28,8 +29,11 @@ import { WebWorker } from '../prototypes/WebWorker.js'
 
 export default class MatterBodies extends WebWorker() {
   /**
-   * Creates an instance of yjs users. The constructor will be called for every custom element using this class when initially created.
-   *
+   * Creates an instance of yjs matter-bodies. The constructor will be called for every custom element using this class when initially created.
+   * This controller listens to matter-bodies-observe and controls the bodies set (css/physics) changes by forwarding it to Matter.js through dispatching the event: yjs-matter-bodies
+   * uid: needed to determine if a yjs CRDT map change is relevant for matter.js, in case the body is controlled by our client (body.ctrl.uid === uid), we don't need to forward it to Matter.js, since we are the source of data
+   * bid: used as key for the yjs CRDT map
+   * 
    * @param {any} [options = {namespace=undefined}]
    * @param {*} args
    */
@@ -50,6 +54,10 @@ export default class MatterBodies extends WebWorker() {
       this.uidResolve(`${bodySelectorNamespace}${JSON.parse(event.detail.uid).uuid}`)
     }
 
+    // this function listens on yjs CRDT changes and forwards the changed bodies to matter.js
+    // it filters out yjs action delete, since deletion of the body is controlled by WCBodies.js and subsequently the WCBodiesFactory.js
+    // further it filters bodies which are controlled by our self (isSelf === body.ctrl.uid === uid)
+    // the resulting keys affiliated with the actions: add or update are forwarded to matter.js through dispatching yjs-matter-bodies
     this.bodiesObserveEventListener = async event => {
       const uid = await this.uid
       // Array.from Map with key (bid) and value {action: "add" | "update" | "delete" | etc. see yjs doc}
@@ -82,12 +90,16 @@ export default class MatterBodies extends WebWorker() {
     /** @type {Map<string, any>} */
     const setTransactions = new Map()
     let animationFrameId = null
+    // sets the a-wc-body received css and for that physics change from matter.js if:
+    // body is controlled by ourself, no ctrl is set, we are in collision or sync has been outdated
+    // then we take over ctrl.uid = uid
+    // excepted are userControlled bodies which are other clients and static bodies, since they don't need to update these flexible props.
     this.setBodyEventListener = async event => {
       // TODO: also sync static bodies (does WcBodies.js)
       // TODO: make this more flexible with ctrl. when !event.detail.isSelf && event.detail.body.ctrl.uid don't just not treat it but make it smarter through ctrl
       // don't deal with other user bodies as well as with static bodies
-      let uid
-      const isSelf = event.detail.body.ctrl.userControlled && (uid = await this.uid) === event.detail.body.ctrl.uid
+      const uid = await this.uid
+      const isSelf = event.detail.body.ctrl.userControlled && uid === event.detail.body.ctrl.uid
       if (!isSelf && (event.detail.body.ctrl.userControlled || event.detail.body.isStatic)) return
       const key = event.detail.body.bid
       // bid is already the map key for this body, so we remove this for the CRDT and readd it at getBody

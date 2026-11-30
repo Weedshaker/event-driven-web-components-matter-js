@@ -10,7 +10,8 @@
  * Constructor options
  @typedef {{
   namespace?: string, // namespace the events dispatched
-  bid?: string // every class is going to possess a unique bid,
+  bid?: string, // every class is going to possess a unique bid,
+  uid?: string, // every client is going to possess a unique uid,
   origin?: origin,
   accuracy?: {
     position: number,
@@ -42,11 +43,14 @@ export const bodySelectorNamespace = 'b_'
  * @return {CustomElementConstructor | *}
  */
 export default class Body extends Intersection() {
+  #observing = true
   static get observedAttributes () {
     return [
+      'bid', // is a read only value after initialization
+      'uid', // is a read only value after initialization
       'collision-filter-category', // controls collision categories, allowed collisions, and group-based collision overrides. default: { category: 0x0001, mask: 0xFFFFFFFF, group: 0 }
-      'collision-filter-group',
-      'collision-filter-mask',
+      'collision-filter-group', // number
+      'collision-filter-mask', // number
       'data-height', // number (required for 'rectangle')
       'data-radius', // number (required for 'circle' and 'polygon')
       'data-polygon', // string (required for 'polygon')
@@ -210,10 +214,10 @@ export default class Body extends Intersection() {
   /**
    * Creates an instance of Body. The constructor will be called for every custom element using this class when initially created.
    *
-   * @param {options} [options = {namespace=undefined, bid=undefined}]
+   * @param {options} [options = {namespace=undefined, bid=undefined, uid=undefined, accuracy=undefined, origin=undefined}]
    * @param {*} args
    */
-  constructor (options = { namespace: undefined, bid: undefined, accuracy: undefined, origin: undefined }, ...args) {
+  constructor (options = { namespace: undefined, bid: undefined, uid: undefined, accuracy: undefined, origin: undefined }, ...args) {
     super({ intersectionObserverInit: {rootMargin: '0px 0px 0px 0px'} }, ...args)
 
     // set attribute namespace
@@ -222,7 +226,9 @@ export default class Body extends Intersection() {
     
     // unique body id used to identify at yjs and matter.js
     if (options.bid) this.bid = options.bid
-    else if (!this.bid) this.bid = `${bodySelectorNamespace}${self.crypto.randomUUID()}`
+
+    // unique client id used to identify at MatterBodies.js who controls the body as well as at WcBodies.js who can add and remove a wc
+    if (options.uid) this.uid = options.uid
     
     // the bodies origin, usually set by the factory
     if (options.origin) this.origin = options.origin
@@ -257,7 +263,7 @@ export default class Body extends Intersection() {
           this.doOnIntersection = null
         }
         // trigger the dispatch when attribute intersecting or attribute self, in both cases we want to inform yjs crdt about the changes
-        if (this.hasAttribute('intersecting') || (this.hasAttribute('user-controlled') && this.origin === 'preset')) this.doOnIntersection()
+        if (this.hasAttribute('intersecting') || (body.ctrl.userControlled && body.ctrl.uid === this.uid)) this.doOnIntersection()
       }
       if (sleepStart) initiateDoOnIntersectionOnce()
       /*
@@ -312,15 +318,6 @@ export default class Body extends Intersection() {
       }))
       if (this.hasPointerCapture(event.pointerId)) this.releasePointerCapture(event.pointerId)
     }
-
-    this.usersEventListener = event => {
-      // todo: check for wcBodies.type if isSelf and then remove
-      if (event.detail.selfUser?.uid) {
-        this.globalEventTarget.removeEventListener('yjs-users', this.usersEventListener)
-        this.setAttribute('uid', `${bodySelectorNamespace}${JSON.parse(event.detail.selfUser.uid).uuid}`)
-        this.addBody()
-      }
-    }
   }
 
   connectedCallback () {
@@ -328,29 +325,17 @@ export default class Body extends Intersection() {
     if (this.isConnected) this.#parentElement = this.parentElement
     if (this.shouldRenderCSS()) this.renderCSS()
     if (this.shouldRenderHTML()) this.renderHTML()
-    this.globalEventTarget.addEventListener(`${this.getAttribute('matter-body') || 'matter-body'}-${this.bid}`, this.matterBodyEventListener)
-    this.globalEventTarget.addEventListener(`${this.getAttribute('matter-sleep-start-body') || 'matter-sleep-start-body'}-${this.bid}`, this.matterSleepStartEventListener)
-    this.globalEventTarget.addEventListener(`${this.getAttribute('matter-sleep-end-body') || 'matter-sleep-end-body'}-${this.bid}`, this.matterSleepEndEventListener)
     if (this.hasAttribute('user-controlled') && this.origin === 'preset') {
       this.addEventListener('pointerdown', this.pointerdownEventListener)
       this.addEventListener('pointermove', this.pointermoveEventListener)
       this.addEventListener('pointerup', this.pointerupEventListener)
-      if (this.isConnected) new Promise(resolve => this.dispatchEvent(new CustomEvent('yjs-get-users-event-detail', {
-        detail: { resolve },
-        bubbles: true,
-        cancelable: true,
-        composed: true
-      }))).then(detail => this.usersEventListener({detail}))
     } else {
       super.connectedCallback() // start intersection observer
-      this.addBody()
     }
+    this.addBody()
   }
 
   disconnectedCallback () {
-    this.globalEventTarget.removeEventListener(`${this.getAttribute('matter-body') || 'matter-body'}-${this.bid}`, this.matterBodyEventListener)
-    this.globalEventTarget.removeEventListener(`${this.getAttribute('matter-sleep-start-body') || 'matter-sleep-start-body'}-${this.bid}`, this.matterSleepStartEventListener)
-    this.globalEventTarget.removeEventListener(`${this.getAttribute('matter-sleep-end-body') || 'matter-sleep-end-body'}-${this.bid}`, this.matterSleepEndEventListener)
     if (this.hasAttribute('user-controlled') && this.origin === 'preset') {
       this.removeEventListener('pointerdown', this.pointerdownEventListener)
       this.removeEventListener('pointermove', this.pointermoveEventListener)
@@ -362,9 +347,15 @@ export default class Body extends Intersection() {
   }
 
   attributeChangedCallback (name, oldValue, newValue) {
+    if (!this.#observing) return
     // todo: observedAttributes changed, destroy old matter body and make a new one with current position, angle, velocity, angularVelocity
     // todo: dispatch matter modify + prop; collect all with requestAnimationFrame for multiple attr changes
-    if (name === 'is-static') {
+    // freeze bid and uid after initialization
+    if (['bid', 'uid'].includes(name) && oldValue) {
+      this.#observing = false
+      this.setAttribute(name, oldValue)
+      this.#observing = true
+    } else if (name === 'is-static') {
       //this.body.then(body => (body.isStatic = this.isStatic()))
     } else if (name === 'data-width' || name === 'data-height') {
       this.setAttribute('data-width-center', (this.getAttribute('data-width') / 2).toFixed(this.accuracy.rotation))
@@ -480,82 +471,98 @@ export default class Body extends Intersection() {
   }
 
   addBody () {
-    // TODO: next continue: src/es/components/controllers/WcBodiesFactory.js:L28 'add' web component
-    this.dispatchEvent(new CustomEvent(this.getAttribute('yjs-wc-add-body') || 'yjs-wc-add-body', {
+    // TODO: next continue: WcBodies.js
+    new Promise(resolve => this.dispatchEvent(new CustomEvent(this.getAttribute('yjs-wc-add-body') || 'yjs-wc-add-body', {
       detail: {
         bid: this.bid,
         body: Body.attributesToObject(this),
-        origin: this.origin
+        origin: this.origin,
+        resolve
       },
       bubbles: true,
       cancelable: true,
       composed: true
-    }))
-    // the dispatch must be after rendering
-    const {args, method, error, vertexSets, radius} = Body.getMatterMethodAndArgs(this)
-    if (error) {
-      console.warn((this.section.textContent = error), this)
-      this.setAttribute('has-error', '')
-    } else {
-      this.removeAttribute('has-error')
-    }
-    this.globalEventTarget.addEventListener(`${this.getAttribute('matter-added-body') || 'matter-added-body'}-${this.bid}`, event => {
-      // expect matter to answer with the actual body center calculated from bounds.min before rotation
-      const x = event.detail.center.x.toFixed(this.accuracy.position)
-      const y = event.detail.center.y.toFixed(this.accuracy.position)
-      this.setAttribute('data-width-center', x)
-      this.setAttribute('data-height-center', y)
-      this.css = /* css */`
-        :host {
-          transform-origin: ${x}px ${y}px;
-        }
-      `
-    }, {once: true})
-    this.dispatchEvent(new CustomEvent(this.getAttribute('matter-add-body') || 'matter-add-body', {
-      detail: {
-        args,
-        bid: this.bid,
-        method,
-        vertexSets,
-        radius
-      },
-      bubbles: true,
-      cancelable: true,
-      composed: true
-    }))
+    }))).then(({bid, uid}) => {
+      this.bid = bid
+      this.uid = uid
+      this.globalEventTarget.addEventListener(`${this.getAttribute('matter-body') || 'matter-body'}-${bid}`, this.matterBodyEventListener)
+      this.globalEventTarget.addEventListener(`${this.getAttribute('matter-sleep-start-body') || 'matter-sleep-start-body'}-${bid}`, this.matterSleepStartEventListener)
+      this.globalEventTarget.addEventListener(`${this.getAttribute('matter-sleep-end-body') || 'matter-sleep-end-body'}-${bid}`, this.matterSleepEndEventListener)
+      // the dispatch must be after rendering
+      const {args, method, error, vertexSets, radius} = Body.getMatterMethodAndArgs(this)
+      if (error) {
+        console.warn((this.section.textContent = error), this)
+        this.setAttribute('has-error', '')
+      } else {
+        this.removeAttribute('has-error')
+      }
+      this.globalEventTarget.addEventListener(`${this.getAttribute('matter-added-body') || 'matter-added-body'}-${bid}`, event => {
+        // expect matter to answer with the actual body center calculated from bounds.min before rotation
+        const x = event.detail.center.x.toFixed(this.accuracy.position)
+        const y = event.detail.center.y.toFixed(this.accuracy.position)
+        this.setAttribute('data-width-center', x)
+        this.setAttribute('data-height-center', y)
+        this.css = /* css */`
+          :host {
+            transform-origin: ${x}px ${y}px;
+          }
+        `
+      }, {once: true})
+      this.dispatchEvent(new CustomEvent(this.getAttribute('matter-add-body') || 'matter-add-body', {
+        detail: {
+          args,
+          bid,
+          method,
+          vertexSets,
+          radius
+        },
+        bubbles: true,
+        cancelable: true,
+        composed: true
+      }))
+    })
   }
 
   removeBody () {
     if (!this.#parentElement) return
+    // TODO: make sure the disconnect takes place after connect, check is connected at connectedCallback addBody addEventlistener
     // must be dispatched from parentElement, since this element dies before it can dispatch
-    this.#parentElement.dispatchEvent(new CustomEvent(this.getAttribute('matter-remove-body') || 'matter-remove-body', {
-      detail: {
-        bid: this.bid
-      },
-      bubbles: true,
-      cancelable: true,
-      composed: true
-    }))
-    this.#parentElement.dispatchEvent(new CustomEvent(this.getAttribute('yjs-wc-remove-body') || 'yjs-wc-remove-body', {
+    // @ts-ignore
+    new Promise(resolve => this.#parentElement.dispatchEvent(new CustomEvent(this.getAttribute('matter-remove-body') || 'matter-remove-body', {
       detail: {
         bid: this.bid,
-        origin: this.origin
+        resolve
       },
       bubbles: true,
       cancelable: true,
       composed: true
-    }))
-    // TODO: (the below only removes body on yjs-matter-remove-body also do yjs-wc-remove-body to control factory [add-body has to be done as well], then check the clearing of both yMap's)
-    // TODO: doe this logic src/es/components/controllers/MatterBodies.js.removeBodyEventListener here at one place
-    this.#parentElement.dispatchEvent(new CustomEvent(this.getAttribute('yjs-matter-remove-body') || 'yjs-matter-remove-body', {
-      detail: {
-        bid: this.bid,
-        origin: this.origin
-      },
-      bubbles: true,
-      cancelable: true,
-      composed: true
-    }))
+    }))).then(({bid, uid}) => {
+      this.globalEventTarget.removeEventListener(`${this.getAttribute('matter-body') || 'matter-body'}-${bid}`, this.matterBodyEventListener)
+      this.globalEventTarget.removeEventListener(`${this.getAttribute('matter-sleep-start-body') || 'matter-sleep-start-body'}-${bid}`, this.matterSleepStartEventListener)
+      this.globalEventTarget.removeEventListener(`${this.getAttribute('matter-sleep-end-body') || 'matter-sleep-end-body'}-${bid}`, this.matterSleepEndEventListener)
+      // @ts-ignore
+      this.#parentElement.dispatchEvent(new CustomEvent(this.getAttribute('yjs-wc-remove-body') || 'yjs-wc-remove-body', {
+        detail: {
+          bid,
+          origin: this.origin
+        },
+        bubbles: true,
+        cancelable: true,
+        composed: true
+      }))
+      // TODO: (the below only removes body on yjs-matter-remove-body also do yjs-wc-remove-body to control factory [add-body has to be done as well], then check the clearing of both yMap's)
+      // TODO: doe this logic src/es/components/controllers/MatterBodies.js.removeBodyEventListener here at one place
+      // @ts-ignore
+      this.#parentElement.dispatchEvent(new CustomEvent(this.getAttribute('yjs-matter-remove-body') || 'yjs-matter-remove-body', {
+        detail: {
+          bid: this.bid,
+          origin: this.origin
+        },
+        bubbles: true,
+        cancelable: true,
+        composed: true
+      }))
+    })
   }
 
   /**
@@ -647,9 +654,9 @@ export default class Body extends Intersection() {
       // custom properties
       // IMPORTANT: don't change initial angle, otherwise the center calculation is going to be off
       return {
-        bid: webComponent.getAttribute('bid') || '', // have bid on matter body for making event.data.bodies delivered from web worker matter digestible
+        bid: webComponent.bid || '', // have bid on matter body for making event.data.bodies delivered from web worker matter digestible
         ctrl: { // todo: does not belong here to be sent to matter.js (first do wc-factory)
-          uid: webComponent.getAttribute('uid') || '',
+          uid: webComponent.uid || '',
           userControlled: webComponent.hasAttribute('user-controlled')
         },
         collisions: [],
@@ -760,7 +767,7 @@ export default class Body extends Intersection() {
    * @param {string} value
    */
   set bid (value) {
-    if (value) this.setAttribute('bid', value)
+    if (!this.bid) this.setAttribute('bid', value)
   }
 
   /**
@@ -769,6 +776,23 @@ export default class Body extends Intersection() {
   get bid () {
     // @ts-ignore
     return this.getAttribute('bid')
+  }
+
+  /**
+   * The bodies client id (uid) is the unique reference for this client used to evaluate ctrl options
+   *
+   * @param {string} value
+   */
+  set uid (value) {
+    if (!this.uid) this.setAttribute('uid', value)
+  }
+
+  /**
+   * @return {string}
+   */
+  get uid () {
+    // @ts-ignore
+    return this.getAttribute('uid')
   }
 
   /**

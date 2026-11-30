@@ -38,8 +38,11 @@ import { WebWorker } from '../prototypes/WebWorker.js'
 
 export default class WcBodies extends WebWorker() {
   /**
-   * Creates an instance of yjs users. The constructor will be called for every custom element using this class when initially created.
-   *
+   * Creates an instance of yjs wc-bodies. The constructor will be called for every custom element using this class when initially created.
+   * This controller listens to yjs-wc-bodies-observe and controls the bodies add, delete and update by forwarding it to WcBodiesFactory.js through dispatching the event: yjs-wc-bodies
+   * uid: needed to determine if a transaction is allowed, typically userControlled bodies which have a uid belonging to another client can not be modified
+   * bid: used as key for the yjs CRDT map
+   * 
    * @param {any} [options = {namespace=undefined}]
    * @param {*} args
    */
@@ -60,7 +63,8 @@ export default class WcBodies extends WebWorker() {
       this.uidResolve(`${bodySelectorNamespace}${JSON.parse(event.detail.uid).uuid}`)
     }
 
-    // TODO: jsdocs for event
+    // this function listens on yjs CRDT changes and forwards the changed bodies to WcBodiesFactory.js
+    // it straight forwards all events without filtering
     this.bodiesObserveEventListener = async event => {
       // Array.from Map with key (bid) and value {action: "add" | "update" | "delete" | etc. see yjs doc}
       const keysAction = Array.from(event.detail.yjsEvent?.[0]?.changes?.keys || []).map(([key, value]) => ([key, value.action]))
@@ -68,9 +72,9 @@ export default class WcBodies extends WebWorker() {
         const uid = await this.uid
         this.dispatchEvent(new CustomEvent(this.getAttribute(`${this.namespace}wc-bodies`) || `${this.namespace}wc-bodies`, {
           detail: {
-            keysAction: keysAction.map(([key, value]) => ({
+            keysAction: keysAction.map(([key, action]) => ({
               key,
-              value,
+              action,
               getBody: () => ({
                 body: event.detail.type.get(key),
                 get isSelf () {
@@ -89,18 +93,45 @@ export default class WcBodies extends WebWorker() {
     /** @type {Map<string, any>} */
     const addTransactions = new Map()
     let animationFrameId = null
-    /** @param {CustomEvent<{body: WcBody, bid: string, origin: import('../atoms/Body.js').origin}>} event */
+    /**
+     * This function adds the body if:
+     * origin not yjs
+     * yMap has not bid already
+     * is not userControlled or is controlled by own uid
+     * 
+     * @param {CustomEvent<{body: WcBody, bid?: string, origin: import('../atoms/Body.js').origin, resolve: (result: {bid: string, uid: string})=>void}>} event
+     */
     this.addBodyEventListener = async event => {
-      if (['yjs'].includes(event.detail.origin)) return
-      if ((await this.yMap).type.has(event.detail.bid)) return
-      if (event.detail.body.ctrl.userControlled && await this.uid !== event.detail.body.ctrl.uid) return
-      addTransactions.set(event.detail.bid, event.detail.body)
+      // TODO: also return promise when not going through
+      //if (['yjs'].includes(event.detail.origin)) return
+      const uid = await this.uid
+      // TODO: fix the below
+      //if (event.detail.body.ctrl.userControlled && event.detail.body.ctrl.uid && uid !== event.detail.body.ctrl.uid) return
+      let foundEntry
+      const bid = event.detail.bid
+        ? event.detail.bid
+        // it is only allowed to have one userControlled body with the same uid
+        : event.detail.body.ctrl.userControlled && (foundEntry = Array.from((await this.yMap).type).find(([key, body]) => body.ctrl.userControlled && body.ctrl.uid === uid))
+          ? foundEntry[0]
+          : `${bodySelectorNamespace}${self.crypto.randomUUID()}`
+      if (typeof event.detail.resolve === 'function') event.detail.resolve({bid, uid: event.detail.body.ctrl.uid || uid})
+      if ((await this.yMap).type.has(bid)) return
+      addTransactions.set(bid, {...event.detail.body, ctrl: {userControlled: event.detail.body.ctrl.userControlled, uid: event.detail.body.ctrl.uid || uid}})
       if (!animationFrameId) animationFrameId = self.requestAnimationFrame(timestamp => _updateMap())
     }
 
     let removeTransactions = []
-    /** @param {CustomEvent<{bid: string, origin: import('../atoms/Body.js').origin}>} event */
+    /**
+     * This function removes the body if:
+     * origin not yjs
+     * yMap has bid present
+     * body is truthy
+     * is not userControlled or is controlled by own uid
+     * 
+     * @param {CustomEvent<{bid: string, origin: import('../atoms/Body.js').origin, resolve: (bid: string, uid: string)=>void}>} event
+     */
     this.removeBodyEventListener = async event => {
+      // TODO: also return promise when not going through
       if (['yjs'].includes(event.detail.origin)) return
       if (!(await this.yMap).type.has(event.detail.bid)) return
       let body
@@ -108,6 +139,7 @@ export default class WcBodies extends WebWorker() {
       if (body.ctrl.userControlled && await this.uid !== body.ctrl.uid) return
       removeTransactions.push(event.detail.bid)
       if (!animationFrameId) animationFrameId = self.requestAnimationFrame(timestamp => _updateMap())
+      if (typeof event.detail.resolve === 'function') event.detail.resolve(event.detail.bid, body.ctrl.uid || await this.uid)
     }
 
     const _updateMap = async () => {

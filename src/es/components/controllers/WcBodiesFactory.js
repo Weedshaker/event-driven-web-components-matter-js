@@ -21,20 +21,20 @@ export default class WcBodiesFactory extends HTMLElement {
 
     this.importMetaUrl = import.meta.url.replace(/(.*\/)(.*)$/, '$1')
 
-    /** @param {CustomEvent<{keysAction: {key: string, value: 'add' | 'update' | 'delete', getBody: () => {body: import('./WcBodies').WcBody, isSelf: boolean}}[]}>} event */
+    /** @param {CustomEvent<{keysAction: {key: string, action: 'add' | 'update' | 'delete', getBody: () => {body: import('./WcBodies').WcBody, isSelf: boolean}}[]}>} event */
     this.wcBodiesEventListener = async event => {
-      event.detail.keysAction.forEach(async ({key, value, getBody}) => {
+      event.detail.keysAction.forEach(async ({key, action, getBody}) => {
         let webComponent
-        switch (value) {
+        switch (action) {
           case 'add':
             const {body, isSelf} = getBody()
             if (!isSelf && !this.querySelector(`[bid="${key}"]`)) {
-              // TODO: clean up when removing already existing body and/or remove attribute user-controlled
+              // it is only allowed to have one userControlled body with the same uid
               let prevBody
               if (body.ctrl.userControlled && (prevBody = this.querySelector(`[uid="${body.ctrl.uid}"]`))) prevBody.remove()
               const module = await import(`${this.importMetaUrl}../atoms/Body.js`)
-              webComponent = new module.default({bid: key, origin: 'yjs'})
-              module.default.objectToAttributes(webComponent, body)
+              webComponent = new module.default({bid: key, uid: body.ctrl.userControlled && body.ctrl.uid ? body.ctrl.uid : null, origin: 'yjs'})
+              module.default.objectToAttributes(webComponent, body) // sets attributes regarding Body.js #attributeObjectMapping
               this.appendChild(webComponent)
             }
             break
